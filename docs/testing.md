@@ -1,4 +1,4 @@
-# WEM Inquiry Cart 1.1.0-beta.3 验收清单
+# WEM Inquiry Cart 1.1.0 验收清单
 
 在隔离测试站逐项操作，记录 WordPress、PHP、数据库版本及缓存配置。以下项目待实站验证。使用虚拟资料，停用旧版示例。
 
