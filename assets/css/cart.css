@@ -24,7 +24,7 @@
 .wic-cart-ui .wic-cart__thumb {display:block;width:70px;height:55px;object-fit:contain;border-radius:3px;background:#f6f6f6}
 .wic-cart-ui .wic-cart__title {min-width:0;color:var(--wic-brand);font-size:17px;line-height:1.45}
 .wic-cart-ui .wic-cart__qty label {display:block;margin-bottom:5px;font-size:11px;color:#7d8ba0}
-.wic-cart-ui .wic-cart__qty input {width:70px;height:36px;padding:5px 8px;border:1px solid #cbd3df;border-radius:3px;font-size:15px;color:var(--wic-ink)}
+.wic-cart-ui .wic-cart__qty input {width:84px;height:36px;padding:5px 8px;border:1px solid #cbd3df;border-radius:3px;font-size:15px;color:var(--wic-ink)}
 .wic-cart-ui .wic-cart__actions {display:flex;gap:6px;justify-content:flex-end}
 .wic-cart-ui .wic-cart__actions button {border:1px solid #d1d6dd;color:#596a80;background:#fff;border-radius:3px;padding:7px 10px;cursor:pointer;font-size:13px}
 .wic-cart-ui .wic-cart__actions button:hover {border-color:#75859b;background:#f5f7fa}
@@ -44,13 +44,13 @@
 .wic-cart-ui .wic-products {gap:14px}
 .wic-cart-ui .wic-product__body {padding:14px}
 .wic-cart-ui .wic-product h3 {font-size:16px;min-height:65px}
-.wic-cart-ui .wic-cart__row {grid-template-columns:65px minmax(0,1fr) 76px 140px;gap:12px}
+.wic-cart-ui .wic-cart__row {grid-template-columns:65px minmax(0,1fr) 84px 140px;gap:12px}
 }
 @media (max-width:700px) {
 .wic-cart-ui .wic-products {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .wic-cart-ui .wic-product h3 {font-size:15px;min-height:64px}
 .wic-cart-ui .wic-product__spec {font-size:11px}
-.wic-cart-ui .wic-cart__row {grid-template-columns:58px minmax(0,1fr) 72px;gap:12px;padding:16px 0}
+.wic-cart-ui .wic-cart__row {grid-template-columns:58px minmax(0,1fr) 84px;gap:12px;padding:16px 0}
 .wic-cart-ui .wic-cart__thumb {width:58px;height:52px}
 .wic-cart-ui .wic-cart__title {font-size:14px}
 .wic-cart-ui .wic-cart__actions {grid-column:2/-1;justify-content:flex-start}
@@ -63,9 +63,9 @@
 .wic-cart-ui .wic-product__spec {display:block}
 .wic-cart-ui .wic-product__spec span {display:block;margin-bottom:4px}
 .wic-cart-ui .wic-add-button {font-size:12px;padding:7px 8px}
-.wic-cart-ui .wic-cart__row {grid-template-columns:50px minmax(0,1fr) 64px;gap:8px}
+.wic-cart-ui .wic-cart__row {grid-template-columns:50px minmax(0,1fr) 84px;gap:8px}
 .wic-cart-ui .wic-cart__thumb {width:50px}
-.wic-cart-ui .wic-cart__qty input {width:62px}
+.wic-cart-ui .wic-cart__qty input {width:84px}
 .wic-cart-ui .wic-cart__actions {gap:6px}
 }
 @media (prefers-reduced-motion:reduce) {
@@ -131,3 +131,7 @@
   background:#fff2f1;
   color:#9b3838;
 }
+
+.wic-cart-ui .wic-add-button__text {white-space:normal;overflow-wrap:anywhere}
+
+.wic-cart-ui button[aria-busy="true"]{opacity:.65;cursor:progress}

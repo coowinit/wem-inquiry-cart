@@ -3,6 +3,7 @@ if ( ! defined( 'ABSPATH' ) ) { exit; }
 
 final class WEM_IC_Plugin {
     const OPTION = 'wem_ic_settings';
+    private static $cart_rendered = false;
     private static $shortcode_mini_rendered = false;
 
     public static function init() {
@@ -23,8 +24,13 @@ final class WEM_IC_Plugin {
     }
 
     public static function defaults() {
+        $type = post_type_exists( 'product' ) && ! post_type_exists( 'products' ) ? 'product' : 'products';
+        if ( is_callable( array( 'IMW_Lite', 'product_type' ) ) ) {
+            $configured = IMW_Lite::product_type();
+            if ( $configured && ! in_array( $configured, array( 'page', 'post' ), true ) ) $type = $configured;
+        }
         return array(
-            'post_type' => 'products',
+            'post_type' => $type,
             'image_meta' => 'product_pic01',
             'cart_page' => 0,
             'auto_float' => 0,
@@ -45,10 +51,12 @@ final class WEM_IC_Plugin {
             'nonce'      => wp_create_nonce( 'wem_ic_ajax' ),
             'iconAdd'    => WEM_IC_URL . 'assets/icons/cart-add.svg',
             'iconAdded'  => WEM_IC_URL . 'assets/icons/cart-added.svg',
+            'maxQty'     => WEM_IC_Cart_Store::MAX_QTY,
             'messages'   => array(
                 'error'   => __( 'Request failed. Please try again.', 'wem-inquiry-cart' ),
+                'uncertain' => __( 'Update not confirmed. Check your cart before trying again.', 'wem-inquiry-cart' ),
                 'added'   => __( 'Added to Cart', 'wem-inquiry-cart' ),
-                'invalid' => __( 'Please enter a quantity between 1 and 99.', 'wem-inquiry-cart' ),
+                'invalid' => sprintf( __( 'Please enter a quantity between 1 and %d.', 'wem-inquiry-cart' ), WEM_IC_Cart_Store::MAX_QTY ),
                 'updated' => __( 'Cart quantity updated successfully.', 'wem-inquiry-cart' ),
                 'removed' => __( 'Product removed from your cart.', 'wem-inquiry-cart' ),
             ),
@@ -60,7 +68,10 @@ final class WEM_IC_Plugin {
         $id = absint( $atts['product_id'] );
         if ( ! $id ) { $id = get_the_ID(); }
         if ( ! $id || ! WEM_IC_Cart_Store::allowed_post( $id ) ) { return ''; }
-        $qty = max( 1, min( 99, absint( $atts['quantity'] ) ) );
+        if ( ! WEM_IC_Cart_Store::valid_quantity( $atts['quantity'] ) ) {
+            return '<span role="alert">' . esc_html( sprintf( __( 'Quantity must be between 1 and %d.', 'wem-inquiry-cart' ), WEM_IC_Cart_Store::MAX_QTY ) ) . '</span>';
+        }
+        $qty = (int) $atts['quantity'];
         ob_start(); ?>
         <div class="wic-cart-ui wic-add-wrap" data-wic-add-wrap>
             <button class="wic-add-button" type="button" data-wic-add="<?php echo esc_attr( $id ); ?>" data-wic-quantity="<?php echo esc_attr( $qty ); ?>">
@@ -73,32 +84,64 @@ final class WEM_IC_Plugin {
     }
 
     public static function cart() {
+        self::$cart_rendered = true;
         return '<div class="wic-cart-ui wic-cart-page" id="wic-cart-section"><h2 class="wic-cart-page__heading">' . esc_html__( 'Your Cart', 'wem-inquiry-cart' ) . '</h2><p class="wic-cart__notice" data-wic-notice role="status" aria-live="polite" aria-atomic="true"></p><div class="wic-cart" data-wic-cart><div class="wic-cart__items" data-wic-items><p class="wic-cart__loading">' . esc_html__( 'Loading cart…', 'wem-inquiry-cart' ) . '</p></div></div></div>';
     }
 
     public static function cart_summary() {
         // Render a human-friendly summary. Use wem_ic_get_cart_items() in form handlers instead.
-        $items = WEM_IC_Cart_Store::items();
-        if ( ! $items ) { return '<div class="wic-cart-ui"><p>' . esc_html__( 'Your cart is empty.', 'wem-inquiry-cart' ) . '</p></div>'; }
-        $out = '<div class="wic-cart-ui"><ul class="wic-cart-summary">';
+        return '<div class="wic-cart-ui" data-wic-summary>' . self::summary_markup( WEM_IC_Cart_Store::items() ) . '</div>';
+    }
+
+    private static function summary_markup( $items ) {
+        if ( ! $items ) { return '<p>' . esc_html__( 'Your cart is empty.', 'wem-inquiry-cart' ) . '</p>'; }
+        $out = '<ul class="wic-cart-summary">';
         foreach ( $items as $item ) {
             $out .= '<li><a href="' . esc_url( $item['url'] ) . '">' . esc_html( $item['name'] ) . '</a> &times; ' . esc_html( (string) $item['quantity'] ) . '</li>';
         }
-        return $out . '</ul></div>';
+        return $out . '</ul>';
+    }
+
+    private static function page_link( $page ) {
+        if ( ! $page || 'page' !== $page->post_type || 'publish' !== $page->post_status
+            || '' !== $page->post_password || ! is_post_publicly_viewable( $page ) ) {
+            return '';
+        }
+        return (string) get_permalink( $page->ID );
     }
 
     private static function cart_url() {
+        // An explicit page can use a custom template or page builder.
         $id = absint( self::option( 'cart_page' ) );
-        return $id && get_post_status( $id ) === 'publish' ? get_permalink( $id ) : '#wic-cart-section';
+        $url = $id ? self::page_link( get_post( $id ) ) : '';
+        if ( $url ) { return $url; }
+
+        // Resolve a real WordPress page, never guess the site's permalink structure.
+        $page = get_page_by_path( 'cart', OBJECT, array( 'page' ) );
+        $url = self::page_link( $page );
+        if ( $url && ( has_shortcode( $page->post_content, 'cart' )
+            || 'inquiry-cart.php' === basename( (string) get_page_template_slug( $page->ID ) ) ) ) {
+            return $url;
+        }
+        return '';
     }
 
     private static function floating_markup() {
-        return '<div class="wic-cart-ui wic-floating-wrap"><div class="wic-floating-cart"><a href="' . esc_url( self::cart_url() ) . '" class="wic-floating-cart__button" aria-label="' . esc_attr__( 'View cart', 'wem-inquiry-cart' ) . '"><img class="wic-floating-cart__icon" src="' . esc_url( WEM_IC_URL . 'assets/icons/cart-floating.svg' ) . '" alt="" width="30" height="30"><span class="wic-floating-cart__count" data-wic-count hidden>0</span></a></div></div>';
+        $url = self::cart_url();
+        if ( ! $url ) {
+            $current = is_singular() ? get_queried_object() : null;
+            if ( self::$cart_rendered || ( isset( $current->post_content ) && has_shortcode( $current->post_content, 'cart' ) ) ) {
+                $url = '#wic-cart-section';
+            }
+        }
+        if ( ! $url ) { return ''; }
+        return '<div class="wic-cart-ui wic-floating-wrap"><div class="wic-floating-cart"><a href="' . esc_url( $url ) . '" class="wic-floating-cart__button" aria-label="' . esc_attr__( 'View cart', 'wem-inquiry-cart' ) . '"><img class="wic-floating-cart__icon" src="' . esc_url( WEM_IC_URL . 'assets/icons/cart-floating.svg' ) . '" alt="" width="30" height="30"><span class="wic-floating-cart__count" data-wic-count hidden>0</span></a></div></div>';
     }
 
     public static function mini_cart() {
-        self::$shortcode_mini_rendered = true;
-        return self::floating_markup();
+        $markup = self::floating_markup();
+        if ( $markup ) { self::$shortcode_mini_rendered = true; }
+        return $markup;
     }
 
     public static function auto_floating() {
@@ -120,14 +163,21 @@ final class WEM_IC_Plugin {
     private static function qty() {
         if ( ! isset( $_POST['quantity'] ) || ! is_scalar( $_POST['quantity'] ) ) { return 0; }
         $raw = wp_unslash( $_POST['quantity'] );
-        if ( ! preg_match( '/^[1-9][0-9]{0,1}$/D', (string) $raw ) ) { return 0; }
+        if ( ! WEM_IC_Cart_Store::valid_quantity( $raw ) ) { return 0; }
         return (int) $raw;
     }
 
     private static function response() {
+        $snapshot = WEM_IC_Cart_Store::snapshot();
+        if ( is_wp_error( $snapshot ) ) { wp_send_json_error( array( 'message' => $snapshot->get_error_message() ), 503 ); }
+        $items = WEM_IC_Cart_Store::items( $snapshot['items'] );
         wp_send_json_success( array(
-            'count' => WEM_IC_Cart_Store::count(),
-            'html'  => self::items_markup(),
+            // Keep count in units for existing consumers. The floating badge counts product lines.
+            'line_count' => count( $items ),
+            'quantities' => (object) array_column( $items, 'quantity', 'product_id' ),
+            'count' => array_sum( array_column( $items, 'quantity' ) ),
+            'html'  => self::items_markup( $items ),
+            'summary' => self::summary_markup( $items ),
         ) );
     }
 
@@ -136,12 +186,12 @@ final class WEM_IC_Plugin {
         $id = self::product_id();
         if ( ! $id ) { wp_send_json_error( array( 'message' => __( 'Invalid product ID.', 'wem-inquiry-cart' ) ), 400 ); }
         if ( 'remove' === $method ) {
-            WEM_IC_Cart_Store::remove( $id );
+            $result = WEM_IC_Cart_Store::remove( $id );
         } else {
             $qty = self::qty();
             $result = 'add' === $method ? WEM_IC_Cart_Store::add( $id, $qty ) : WEM_IC_Cart_Store::update( $id, $qty );
-            if ( is_wp_error( $result ) ) { wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 ); }
         }
+        if ( is_wp_error( $result ) ) { wp_send_json_error( array( 'message' => $result->get_error_message() ), 400 ); }
         self::response();
     }
 
@@ -149,10 +199,14 @@ final class WEM_IC_Plugin {
     public static function ajax_update() { self::mutation( 'update' ); }
     public static function ajax_remove() { self::mutation( 'remove' ); }
     public static function ajax_state() { self::verify(); self::response(); }
-    public static function ajax_clear() { self::verify(); WEM_IC_Cart_Store::clear(); self::response(); }
+    public static function ajax_clear() {
+        self::verify();
+        $result = WEM_IC_Cart_Store::clear();
+        if ( is_wp_error( $result ) ) { wp_send_json_error( array( 'message' => $result->get_error_message() ), 409 ); }
+        self::response();
+    }
 
-    private static function items_markup() {
-        $items = WEM_IC_Cart_Store::items();
+    private static function items_markup( $items ) {
         if ( ! $items ) {
             return '<div class="wic-cart__empty"><strong>' . esc_html__( 'Your cart is empty.', 'wem-inquiry-cart' ) . '</strong><p>' . esc_html__( 'Choose a product to add to your cart.', 'wem-inquiry-cart' ) . '</p></div>';
         }
@@ -166,7 +220,7 @@ final class WEM_IC_Plugin {
                 $html .= '<a class="wic-cart__thumb-link wic-cart__thumb--placeholder" href="' . esc_url( $item['url'] ) . '"><span aria-hidden="true">▦</span></a>';
             }
             $html .= '<div class="wic-cart__title"><a class="wic-cart__title-link" href="' . esc_url( $item['url'] ) . '">' . esc_html( $item['name'] ) . '</a></div>';
-            $html .= '<div class="wic-cart__qty"><label for="wic-qty-' . esc_attr( $id ) . '">' . esc_html__( 'Quantity', 'wem-inquiry-cart' ) . '</label><input id="wic-qty-' . esc_attr( $id ) . '" type="number" min="1" max="99" step="1" value="' . esc_attr( $item['quantity'] ) . '" data-wic-qty></div>';
+            $html .= '<div class="wic-cart__qty"><label for="wic-qty-' . esc_attr( $id ) . '">' . esc_html__( 'Quantity', 'wem-inquiry-cart' ) . '</label><input id="wic-qty-' . esc_attr( $id ) . '" type="number" min="1" max="' . esc_attr( WEM_IC_Cart_Store::MAX_QTY ) . '" inputmode="numeric" step="1" value="' . esc_attr( $item['quantity'] ) . '" data-wic-qty></div>';
             $html .= '<div class="wic-cart__actions"><button type="button" data-wic-update="' . esc_attr( $id ) . '">' . esc_html__( 'Update', 'wem-inquiry-cart' ) . '</button><button type="button" data-wic-remove="' . esc_attr( $id ) . '">' . esc_html__( 'Delete', 'wem-inquiry-cart' ) . '</button></div></div>';
         }
         return $html;
@@ -183,10 +237,11 @@ final class WEM_IC_Plugin {
     public static function sanitize_options( $raw ) {
         $raw = is_array( $raw ) ? $raw : array();
         $types = get_post_types( array( 'public' => true ), 'names' );
-        $type = isset( $raw['post_type'] ) ? sanitize_key( $raw['post_type'] ) : 'products';
+        $fallback = self::defaults()['post_type'];
+        $type = isset( $raw['post_type'] ) ? sanitize_key( $raw['post_type'] ) : $fallback;
         $meta = isset( $raw['image_meta'] ) ? sanitize_key( $raw['image_meta'] ) : 'product_pic01';
         return array(
-            'post_type' => in_array( $type, $types, true ) ? $type : 'products',
+            'post_type' => in_array( $type, $types, true ) ? $type : $fallback,
             'image_meta' => $meta ?: 'product_pic01',
             'cart_page' => isset( $raw['cart_page'] ) ? absint( $raw['cart_page'] ) : 0,
             'auto_float' => ! empty( $raw['auto_float'] ) ? 1 : 0,
@@ -199,7 +254,7 @@ final class WEM_IC_Plugin {
         ?>
         <div class="wrap">
             <h1><?php esc_html_e( 'WEM Inquiry Cart（产品询盘购物车）', 'wem-inquiry-cart' ); ?></h1>
-            <p><?php esc_html_e( '本插件只负责将产品加入购物车、修改数量和显示产品清单。客户联系表单及邮件发送仍由原网站负责。', 'wem-inquiry-cart' ); ?></p>
+            <p><?php esc_html_e( '本插件只负责将产品加入购物车、修改数量和显示产品清单。客户联系表单及邮件发送由网站另行提供。悬浮图标显示购物车总件数，加购按钮显示当前产品件数。', 'wem-inquiry-cart' ); ?></p>
             <form method="post" action="options.php">
                 <?php settings_fields( 'wem_ic_group' ); ?>
                 <table class="form-table" role="presentation">
@@ -224,8 +279,14 @@ final class WEM_IC_Plugin {
                     <tr>
                         <th scope="row"><label for="wem-ic-cart-page"><?php esc_html_e( '购物车页面', 'wem-inquiry-cart' ); ?></label></th>
                         <td>
-                            <?php wp_dropdown_pages( array( 'id' => 'wem-ic-cart-page', 'name' => self::OPTION . '[cart_page]', 'selected' => self::option( 'cart_page' ), 'show_option_none' => __( '请选择包含 [cart] 的页面', 'wem-inquiry-cart' ), 'option_none_value' => 0 ) ); ?>
-                            <p class="description"><?php esc_html_e( '先创建一个页面，在页面内容中加入 [cart]，再在这里选择它。点击悬浮购物车时会跳转到该页面；不选择时，悬浮按钮只会尝试定位当前页面的购物车区域。', 'wem-inquiry-cart' ); ?></p>
+                            <?php wp_dropdown_pages( array( 'id' => 'wem-ic-cart-page', 'name' => self::OPTION . '[cart_page]', 'selected' => self::option( 'cart_page' ), 'show_option_none' => __( '自动识别 cart 页面', 'wem-inquiry-cart' ), 'option_none_value' => 0 ) ); ?>
+                            <p class="description"><?php esc_html_e( '建议指定已发布、无密码且展示购物车的页面。未指定或页面失效时，尝试识别使用 [cart] 或 inquiry-cart.php 模板的 cart 页面。', 'wem-inquiry-cart' ); ?></p>
+                            <?php $target = self::cart_url(); ?>
+                            <?php if ( $target ) : ?>
+                                <p><?php esc_html_e( '实际跳转地址', 'wem-inquiry-cart' ); ?> <a href="<?php echo esc_url( $target ); ?>"><?php echo esc_html( $target ); ?></a></p>
+                            <?php else : ?>
+                                <p role="alert"><strong><?php esc_html_e( '未找到可用购物车页面。请在上方选择页面并保存，否则其他页面不会显示悬浮入口。', 'wem-inquiry-cart' ); ?></strong></p>
+                            <?php endif; ?>
                         </td>
                     </tr>
                     <tr>

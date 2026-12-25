@@ -2,7 +2,7 @@
 /**
  * Plugin Name: WEM IC Example Form (Testing Only)
  * Description: Standalone test form demonstrating WEM Inquiry Cart server-side integration. Disabled email by default.
- * Version: 0.1.0
+ * Version: 0.2.0
  * Requires at least: 6.0
  * Requires PHP: 7.4
  * Text Domain: wem-ic-example-form
@@ -20,16 +20,40 @@ function wem_ic_example_styles() {
     wp_enqueue_style( 'wem-ic-example-form', plugin_dir_url( __FILE__ ) . 'assets/form.css', array(), '0.1.0' );
 }
 
+function wem_ic_example_ready() {
+    foreach ( array( 'snapshot', 'items', 'clear_if_revision' ) as $method ) {
+        if ( ! is_callable( array( 'WEM_IC_Cart_Store', $method ) ) ) { return false; }
+    }
+    return true;
+}
+
+// 只使用同一次服务端读取的数量和版本。不可见或超限的行不能静默舍弃。
+function wem_ic_example_snapshot() {
+    $state = WEM_IC_Cart_Store::snapshot();
+    if ( is_wp_error( $state ) || count( $state['items'] ) > 20 ) { return false; }
+    $rows = WEM_IC_Cart_Store::items( $state['items'] );
+    if ( count( $rows ) !== count( $state['items'] ) ) { return false; }
+    foreach ( $rows as $row ) {
+        if ( $row['quantity'] !== ( $state['items'][ $row['product_id'] ] ?? null ) ) { return false; }
+    }
+    return array( 'rows' => $rows, 'revision' => $state['revision'] );
+}
+
 add_shortcode( 'wem_ic_example_form', 'wem_ic_example_form_shortcode' );
 function wem_ic_example_form_shortcode() {
-    if ( ! function_exists( 'wem_ic_get_cart_items' ) || ! function_exists( 'wem_ic_clear_cart' ) ) {
-        return '<div class="wem-ic-example" role="status">请先启用 WEM Inquiry Cart 插件。</div>';
+    if ( ! wem_ic_example_ready() ) {
+        return '<div class="wem-ic-example" role="status">请先启用支持快照和按版本清空的 WEM Inquiry Cart。</div>';
     }
 
-    $items = wem_ic_get_cart_items();
+    $snapshot = wem_ic_example_snapshot();
+    if ( ! $snapshot ) { return '<p role="status">无法核对完整购物车，请检查产品、数量和数据库连接后刷新。若刚提交过，请先核对管理员邮箱。</p>'; }
+    $items = $snapshot['rows'];
     $status = isset( $_GET['wem_ic_example_status'] ) && is_scalar( $_GET['wem_ic_example_status'] )
         ? sanitize_key( wp_unslash( $_GET['wem_ic_example_status'] ) ) : '';
     $messages = array(
+        'changed'      => '购物车已变化或暂时无法核对，本次未发信。请检查清单并刷新。',
+        'kept'         => '邮件已提交，购物车未按原版本清空。请核对清单和邮箱，勿重复提交。',
+        'unknown'      => '邮件已提交，清空结果待确认。请刷新购物车并检查邮箱，勿重复提交。',
         'dry_run'      => '模拟测试通过：表单有效、已读取购物车；没有发送邮件，也没有清空购物车。',
         'sent'         => '测试邮件已由 WordPress 提交到发送服务；购物车已清空。请检查管理员邮箱是否实际收到。',
         'invalid'      => '请检查姓名、邮箱、留言及必填字段。',
@@ -61,6 +85,7 @@ function wem_ic_example_form_shortcode() {
         <form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="wem-ic-example__form">
             <input type="hidden" name="action" value="wem_ic_example_submit">
             <input type="hidden" name="return_to" value="<?php echo esc_url( get_permalink( get_queried_object_id() ) ?: home_url( '/' ) ); ?>">
+            <input type="hidden" name="cart_revision" value="<?php echo esc_attr( $snapshot['revision'] ); ?>">
             <?php wp_nonce_field( 'wem_ic_example_submit', 'wem_ic_example_nonce' ); ?>
             <div class="wem-ic-example__honeypot" aria-hidden="true"><label for="wem-ic-example-website">Website</label><input type="text" id="wem-ic-example-website" name="website" tabindex="-1" autocomplete="off"></div>
             <div class="wem-ic-example__fields">
@@ -89,7 +114,7 @@ function wem_ic_example_submit() {
         exit;
     };
 
-    if ( ! function_exists( 'wem_ic_get_cart_items' ) || ! function_exists( 'wem_ic_clear_cart' ) ) {
+    if ( ! wem_ic_example_ready() ) {
         $redirect( 'security' );
     }
     $nonce = isset( $_POST['wem_ic_example_nonce'] ) && is_scalar( $_POST['wem_ic_example_nonce'] )
@@ -112,7 +137,12 @@ function wem_ic_example_submit() {
     }
 
     // Always read canonical product IDs/quantities from server-side cart, not hidden form fields.
-    $items = wem_ic_get_cart_items();
+    $snapshot = wem_ic_example_snapshot();
+    $revision = $_POST['cart_revision'] ?? '';
+    if ( ! $snapshot || ! is_string( $revision ) || ! hash_equals( $snapshot['revision'], $revision ) ) {
+        $redirect( 'changed' );
+    }
+    $items = $snapshot['rows'];
     if ( empty( $items ) ) { $redirect( 'empty' ); }
 
     if ( ! wem_ic_example_mail_enabled() ) {
@@ -145,6 +175,7 @@ function wem_ic_example_submit() {
     $sent = wp_mail( $recipient, '[TEST] WEM Inquiry Cart Form', implode( "\n", $lines ),
         array( 'Content-Type: text/plain; charset=UTF-8' ) );
     if ( ! $sent ) { $redirect( 'mail_failed' ); }
-    wem_ic_clear_cart();
-    $redirect( 'sent' );
+    $cleared = WEM_IC_Cart_Store::clear_if_revision( $snapshot['revision'] );
+    if ( is_wp_error( $cleared ) ) { $redirect( 'unknown' ); }
+    $redirect( true === $cleared ? 'sent' : 'kept' );
 }

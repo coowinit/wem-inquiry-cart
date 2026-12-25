@@ -1,65 +1,38 @@
-# 表单集成指南
+# 表单接入指南
 
-## 架构边界
+购物车维护当前访客选中的产品和数量。接入方负责表单校验、保存、邮件及重复提交处理。单独启用购物车不会自动发送询盘。
 
-WEM Inquiry Cart 只存储当前访客的产品 ID、数量；联系表单的字段、验证、收件人、邮件格式和发送方式由网站负责。HTML27 仅为静态交互演示。
+## 使用 WP Inquiry Manager 1.0.0
 
-## WordPress 服务端集成
+在两个插件中选择相同的产品类型。将以下短代码放入公开购物车页面的两个同级区块，并在「设置 → Inquiry Cart」指定该页。如果模板已经提供清单和表单，请跳过这一步。
 
-**请在现有表单的服务器端 POST/AJAX 处理函数中调用接口，而不是在浏览器提交隐藏的产品名称。**
+```text
+[cart]
+[imw_lite_form type="cart" intro="1"]
+```
+
+客户提交后由询盘插件保存记录，销售通知另行授权。单品表单不清车。使用这一方案无需安装示例插件。
+
+## 接入自己的表单
+
+1. 仅展示清单时可以调用 `wem_ic_get_cart_items()`。每行提供 product_id、name、quantity、url 和 image。此接口会过滤不可用产品。
+2. 需要提交时，在页面渲染阶段读取 `WEM_IC_Cart_Store::snapshot()`，从同一次快照生成展示行。将 revision 随表单传回，供服务端比较。动态表单页应排除整页缓存。
+3. 服务端校验请求、nonce、客户字段和提交频率，再读取当前快照。出现 WP_Error、空车、版本不匹配、超限或不可用行时停止并提示刷新。版本值只用于发现变化，不能代替请求校验。
+4. 用 `WEM_IC_Cart_Store::items( $state['items'] )` 生成清单，核对行数和各产品数量。产品与数量以服务端快照为准。不要信任浏览器提交的名称和数量。
+5. 由接入方保存询盘并确认回执。收到可信成功结果后，使用提交时的版本清空，不能重新读取新版本来清空。
 
 ```php
-if ( ! function_exists( 'wem_ic_get_cart_items' ) ) {
-    // 购物车插件未启用：拒绝询盘或使用网站原有流程。
-    return;
-}
-
-$items = wem_ic_get_cart_items();
-if ( empty( $items ) ) {
-    // 没有商品：返回前端错误提示。
-    return;
-}
-
-// 下方仅是邮件商品列表示例；表单校验、Nonce、限流及收件人路由需由网站实现。
-$lines = array();
-foreach ( $items as $item ) {
-    $lines[] = sprintf(
-        '%s × %d — %s',
-        sanitize_text_field( $item['name'] ),
-        absint( $item['quantity'] ),
-        esc_url_raw( $item['url'] )
-    );
-}
-$cart_text = implode( "\n", $lines );
-
-// 将 $cart_text 添加到网站现有的邮件正文；仅在原有 wp_mail() 返回 true 后：
-if ( $sent && function_exists( 'wem_ic_clear_cart' ) ) {
-    wem_ic_clear_cart();
+// $state 是本次已核对的服务端快照。仅在业务保存成功后执行。
+$result = WEM_IC_Cart_Store::clear_if_revision( $state['revision'] );
+if ( is_wp_error( $result ) ) {
+    // 清空结果无法确认，保留询盘回执，提示刷新清单。
+} elseif ( false === $result ) {
+    // 清单变化或已经为空，不再清理。
+} else {
+    // 对应版本已清空。
 }
 ```
 
-注意 `$sent` 为**原有表单代码的发送结果**，不是本段示例自动生成的变量。
+清空失败不代表询盘保存失败。不要重新发送，也不要回退到无条件清空。可用 `is_callable` 检查接口是否可用。
 
-- `wem_ic_get_cart_items()` 返回商品数组，字段：`product_id`、`name`、`quantity`、`url`、`image`。
-- `wem_ic_clear_cart()` 只清空当前访客购物车，**不可在表单展示或验证失败时调用**。
-- 邮件内容中的商品数据须根据所用格式进行恰当转义；不要信任用户可修改的隐藏商品字段。
-- `wp_mail()` 返回 true 不等于送达；验收时仍需检查实际收件。
-
-## 可独立安装的通用测试表单
-
-见 [examples/form-integration/README.md](../examples/form-integration/README.md)。
-
-该示例默认**模拟提交**，不发邮件、不清空购物车；只有测试站明确开启常量时才尝试邮件发送。
-
-## 不同网站的集成方式
-
-- 自写 PHP 表单：在已有服务端处理函数中调用两个接口，保持原表单字段和提交逻辑。
-- AJAX 表单：仅在合法请求的服务器处理程序中读取购物车，成功发送后才清空；前端接收明确的成功/失败响应。
-- 第三方表单插件：需针对对应表单插件的提交成功 Hook 单独开发适配；本项目不宣称开箱兼容所有表单。
-- 外部 SaaS 表单：通常无法直接访问 WordPress 服务器端访客购物车，需要额外安全 API。
-
-## 缓存与停用
-
-- 确保访客 Cookie、`admin-post.php`、`admin-ajax.php` 不被 CDN 误缓存。
-- 购物车和示例测试页需要动态返回；排除页面缓存。
-- 主题直接调用短代码时，使用 `shortcode_exists()` 或对应功能接口检查；停用插件后代码无法继续处理短代码。
+[独立测试示例](../examples/form-integration/README.md) 展示仅发测试邮件、不保存询盘的路径。其成功条件与有数据库回执的业务表单不同。
